@@ -3,6 +3,7 @@ import { UsageLimitData, UsageLimitDataSchema } from "../types/usage-types";
 import { getClaudeAccessToken } from "./keychain-access";
 import { fetchClaudeUsageLimits } from "./claude-api-client";
 import type { UsageLimitsResult } from "./claude-api-client";
+import { ClaudeCodeUsage, fetchClaudeCodeUsage, readClaudeCodeUsage } from "./claude-code-usage";
 
 interface CacheState {
   data: UsageLimitData | null;
@@ -28,6 +29,10 @@ const FETCH_INTERVAL_MS = ((): number => {
   return Number.isNaN(seconds) ? 60 * 1000 : seconds * 1000;
 })();
 
+const USE_CLAUDE_CODE_SOURCE = (getPreferenceValues<Preferences>().usageLimitsSource as string) === "claude-code";
+/** A Claude Code reading older than this is shown faded as out of date. */
+const CLAUDE_CODE_STALE_MS = 15 * 60 * 1000;
+
 const isBlobStale = (lastFetched: Date | null): boolean =>
   lastFetched === null || Date.now() - lastFetched.getTime() >= FETCH_INTERVAL_MS;
 
@@ -51,6 +56,8 @@ const restoredLastFetched = ((): Date | null => {
 })();
 
 const restoredRateLimitedUntil = ((): number | null => {
+  // The API's backoff doesn't apply when usage is read through Claude Code.
+  if (USE_CLAUDE_CODE_SOURCE) return null;
   const cached = raycastCache.get(RATE_LIMITED_UNTIL_KEY);
   if (!cached) return null;
   const parsed = parseInt(cached, 10);
@@ -90,76 +97,143 @@ const notifyListeners = (): void => {
   listeners.forEach((listener) => listener(cacheState));
 };
 
+const applyClaudeCodeReading = (reading: ClaudeCodeUsage & { data: UsageLimitData; fetchedAt: Date }): void => {
+  raycastCache.set(LIMITS_CACHE_KEY, JSON.stringify(reading.data));
+  raycastCache.set(LAST_FETCHED_KEY, String(reading.fetchedAt.getTime()));
+  cacheState = {
+    data: reading.data,
+    error: null,
+    isLoading: false,
+    isRateLimited: false,
+    isUsageLimitsAvailable: true,
+    isStale: Date.now() - reading.fetchedAt.getTime() >= CLAUDE_CODE_STALE_MS,
+    lastFetched: reading.fetchedAt,
+    rateLimitedUntil: null,
+    nextRefreshAt: Date.now() + FETCH_INTERVAL_MS,
+  };
+};
+
+const hasReading = (
+  reading: ClaudeCodeUsage | null,
+): reading is ClaudeCodeUsage & { data: UsageLimitData; fetchedAt: Date } =>
+  reading?.data != null && reading.fetchedAt != null;
+
+/**
+ * Reads usage through Claude Code instead of calling the API with its OAuth token, so no
+ * credentials are read. See `claude-code-usage.ts`.
+ */
+const fetchFromClaudeCode = async (): Promise<void> => {
+  const reading = await fetchClaudeCodeUsage();
+
+  if (hasReading(reading)) {
+    applyClaudeCodeReading(reading);
+    return;
+  }
+
+  cacheState = {
+    ...cacheState,
+    error: reading?.isSignedIn ? new Error("Claude Code hasn't fetched your usage yet. Try again shortly.") : null,
+    isLoading: false,
+    isRateLimited: false,
+    isUsageLimitsAvailable: Boolean(reading?.isSignedIn) || cacheState.data !== null,
+    isStale: cacheState.data !== null,
+  };
+};
+
+/**
+ * When the API can't answer, Claude Code may have saved a newer reading of its own. Use it if it
+ * is newer than what is on screen, and report whether it was used.
+ */
+const fallBackToClaudeCode = async (): Promise<boolean> => {
+  const reading = await readClaudeCodeUsage();
+  if (!hasReading(reading)) return false;
+  if (cacheState.lastFetched && reading.fetchedAt <= cacheState.lastFetched) return false;
+  applyClaudeCodeReading(reading);
+  return true;
+};
+
+const fetchFromApi = async (): Promise<void> => {
+  const previousData = cacheState.data;
+  const token = await getClaudeAccessToken();
+  const isUsageLimitsAvailable = typeof token === "string" && token.trim().length > 0;
+
+  if (!isUsageLimitsAvailable) {
+    if (await fallBackToClaudeCode()) return;
+    cacheState = {
+      data: null,
+      error: null,
+      isLoading: false,
+      isStale: false,
+      isRateLimited: false,
+      isUsageLimitsAvailable: false,
+      lastFetched: null,
+      rateLimitedUntil: null,
+      nextRefreshAt: null,
+    };
+    return;
+  }
+
+  const result: UsageLimitsResult = await fetchClaudeUsageLimits(token);
+
+  if (result.status === "ok") {
+    const fetchedAt = new Date();
+    rateLimitedUntil = null;
+    raycastCache.remove(RATE_LIMITED_UNTIL_KEY);
+    raycastCache.set(LIMITS_CACHE_KEY, JSON.stringify(result.data));
+    raycastCache.set(LAST_FETCHED_KEY, String(fetchedAt.getTime()));
+    cacheState = {
+      data: result.data,
+      error: null,
+      isLoading: false,
+      isRateLimited: false,
+      isUsageLimitsAvailable: true,
+      isStale: false,
+      lastFetched: fetchedAt,
+      rateLimitedUntil: null,
+      nextRefreshAt: Date.now() + FETCH_INTERVAL_MS,
+    };
+  } else if (result.status === "rate_limited") {
+    rateLimitedUntil = Date.now() + clampBackoff(result.retryAfterMs);
+    raycastCache.set(RATE_LIMITED_UNTIL_KEY, String(rateLimitedUntil));
+    if (await fallBackToClaudeCode()) return;
+    cacheState = {
+      ...cacheState,
+      data: previousData,
+      error: null,
+      isLoading: false,
+      isRateLimited: true,
+      isUsageLimitsAvailable: true,
+      isStale: previousData !== null,
+      rateLimitedUntil,
+    };
+  } else {
+    if (await fallBackToClaudeCode()) return;
+    cacheState = {
+      ...cacheState,
+      data: previousData,
+      error: new Error(result.message),
+      isLoading: false,
+      isRateLimited: false,
+      isUsageLimitsAvailable: true,
+      isStale: previousData !== null,
+    };
+  }
+};
+
 const fetchUsageLimits = async (): Promise<void> => {
   if (isFetching) return;
-  if (rateLimitedUntil !== null && Date.now() < rateLimitedUntil) return;
+
+  // While rate limited, Claude Code may still have a newer reading to show.
+  if (!USE_CLAUDE_CODE_SOURCE && rateLimitedUntil !== null && Date.now() < rateLimitedUntil) {
+    if (await fallBackToClaudeCode()) notifyListeners();
+    return;
+  }
 
   isFetching = true;
   const previousData = cacheState.data;
 
   try {
-    const token = await getClaudeAccessToken();
-    const isUsageLimitsAvailable = typeof token === "string" && token.trim().length > 0;
-
-    if (!isUsageLimitsAvailable) {
-      cacheState = {
-        data: null,
-        error: null,
-        isLoading: false,
-        isStale: false,
-        isRateLimited: false,
-        isUsageLimitsAvailable: false,
-        lastFetched: null,
-        rateLimitedUntil: null,
-        nextRefreshAt: null,
-      };
-      notifyListeners();
-      return;
-    }
-
-    const result: UsageLimitsResult = await fetchClaudeUsageLimits(token);
-
-    if (result.status === "ok") {
-      const fetchedAt = new Date();
-      rateLimitedUntil = null;
-      raycastCache.remove(RATE_LIMITED_UNTIL_KEY);
-      raycastCache.set(LIMITS_CACHE_KEY, JSON.stringify(result.data));
-      raycastCache.set(LAST_FETCHED_KEY, String(fetchedAt.getTime()));
-      cacheState = {
-        data: result.data,
-        error: null,
-        isLoading: false,
-        isRateLimited: false,
-        isUsageLimitsAvailable: true,
-        isStale: false,
-        lastFetched: fetchedAt,
-        rateLimitedUntil: null,
-        nextRefreshAt: Date.now() + FETCH_INTERVAL_MS,
-      };
-    } else if (result.status === "rate_limited") {
-      rateLimitedUntil = Date.now() + clampBackoff(result.retryAfterMs);
-      raycastCache.set(RATE_LIMITED_UNTIL_KEY, String(rateLimitedUntil));
-      cacheState = {
-        ...cacheState,
-        data: previousData,
-        error: null,
-        isLoading: false,
-        isRateLimited: true,
-        isUsageLimitsAvailable: true,
-        isStale: previousData !== null,
-        rateLimitedUntil,
-      };
-    } else {
-      cacheState = {
-        ...cacheState,
-        data: previousData,
-        error: new Error(result.message),
-        isLoading: false,
-        isRateLimited: false,
-        isUsageLimitsAvailable: true,
-        isStale: previousData !== null,
-      };
-    }
+    await (USE_CLAUDE_CODE_SOURCE ? fetchFromClaudeCode() : fetchFromApi());
   } catch (err) {
     const error = err instanceof Error ? err : new Error("Unknown error occurred");
     cacheState = {

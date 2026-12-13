@@ -164,6 +164,28 @@ export const LimitEntrySchema = z.object({
     .nullish(),
 });
 
+/**
+ * Where the 7-day limit went, by product (`claude_code`, `chat`, `cowork`, ...). `percent` is the
+ * row's share of this week's usage and `percent_of_limit` its share of the whole 7-day limit.
+ * Rows are labelled by the server, so a new product shows up without an update.
+ */
+const SevenDayBreakdownSchema = z.object({
+  as_of: z.string().nullish(),
+  rows: z
+    .array(
+      z
+        .object({
+          key: z.string(),
+          display_name: z.string(),
+          percent: z.number(),
+          percent_of_limit: z.number(),
+        })
+        .nullable()
+        .catch(null),
+    )
+    .transform((rows) => rows.filter((row) => row !== null)),
+});
+
 // Plans gain and lose limit windows over time, so a window that is absent or
 // malformed degrades to null instead of failing the whole response.
 const OptionalLimitWindowSchema = LimitWindowSchema.nullish().catch(null);
@@ -186,6 +208,7 @@ export const UsageLimitDataSchema = z.object({
     })
     .nullish()
     .catch(null),
+  seven_day_breakdown: SevenDayBreakdownSchema.nullish().catch(null),
 });
 
 export const BlockSchema = z.object({

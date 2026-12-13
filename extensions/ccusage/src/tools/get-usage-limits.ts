@@ -1,7 +1,35 @@
 import { getClaudeAccessToken } from "../utils/keychain-access";
 import { fetchClaudeUsageLimits } from "../utils/claude-api-client";
 import { getLimitRows } from "../utils/limit-rows";
-import { LimitWindow } from "../types/usage-types";
+import { getBreakdownRows } from "../utils/breakdown-rows";
+import { LimitWindow, UsageLimitData } from "../types/usage-types";
+import { fetchClaudeCodeUsage, readClaudeCodeUsage } from "../utils/claude-code-usage";
+import { getPreferenceValues } from "@raycast/api";
+
+/** Honors the Usage Limits Source preference, and falls back to Claude Code's saved reading when the API can't answer. */
+const loadUsageLimits = async (): Promise<UsageLimitData> => {
+  if ((getPreferenceValues<Preferences>().usageLimitsSource as string) === "claude-code") {
+    const reading = await fetchClaudeCodeUsage();
+    if (reading?.data) return reading.data;
+    throw new Error(
+      reading?.isSignedIn
+        ? "Claude Code hasn't fetched usage yet. Please try again shortly."
+        : "Usage limits require Claude Code to be installed and signed in.",
+    );
+  }
+
+  const token = await getClaudeAccessToken();
+  const result = token?.trim() ? await fetchClaudeUsageLimits(token) : null;
+  if (result?.status === "ok") return result.data;
+
+  const saved = await readClaudeCodeUsage();
+  if (saved?.data) return saved.data;
+
+  if (!result) throw new Error("Usage limits require Claude OAuth authentication in Claude Code.");
+  throw new Error(
+    result.status === "rate_limited" ? "Rate limited by Anthropic API. Please try again later." : result.message,
+  );
+};
 
 type Input = {
   /** Include raw reset timestamps in ISO format */
@@ -24,24 +52,10 @@ export default async function getUsageLimits(input?: Input): Promise<{
   fiveHour: LimitWindowSummary | null;
   sevenDay: LimitWindowSummary | null;
   scopedLimits?: Array<LimitWindowSummary & { label: string; period: string }>;
+  /** How much of the 7-day limit each product used, largest share first. */
+  weeklyBreakdown?: Array<{ product: string; percentOfLimit: number; shareOfUsage: number }>;
 }> {
-  const token = await getClaudeAccessToken();
-  const isUsageLimitsAvailable = typeof token === "string" && token.trim().length > 0;
-
-  if (!isUsageLimitsAvailable) {
-    throw new Error("Usage limits require Claude OAuth authentication in Claude Code.");
-  }
-
-  const result = await fetchClaudeUsageLimits(token);
-
-  if (result.status === "rate_limited") {
-    throw new Error("Rate limited by Anthropic API. Please try again later.");
-  }
-  if (result.status === "error") {
-    throw new Error(result.message);
-  }
-
-  const usageLimitsData = result.data;
+  const usageLimitsData = await loadUsageLimits();
 
   const formatResetTime = (isoString: string | null): string => {
     if (!isoString) {
@@ -93,9 +107,16 @@ export default async function getUsageLimits(input?: Input): Promise<{
         }
       : null;
 
+  const weeklyBreakdown = getBreakdownRows(usageLimitsData).map((row) => ({
+    product: row.label,
+    percentOfLimit: row.percentOfLimit,
+    shareOfUsage: row.shareOfUsage,
+  }));
+
   return {
     fiveHour: formatWindow(usageLimitsData.five_hour),
     sevenDay: formatWindow(usageLimitsData.seven_day),
     ...(scopedLimits.length > 0 && { scopedLimits }),
+    ...(weeklyBreakdown.length > 0 && { weeklyBreakdown }),
   };
 }

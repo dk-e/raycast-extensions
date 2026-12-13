@@ -1,5 +1,17 @@
 # Claude Usage (ccusage) Changelog
 
+## [Add Weekly Breakdown widget and Claude Code usage source] - {PR_MERGE_DATE}
+
+### Added
+
+- Weekly Breakdown widget that shows how much of the 7-day limit went to Claude Code, chats, and Cowork
+- Usage Limits Source preference. Choose Claude Code to read the usage Claude Code saves in `~/.claude.json` instead of calling Anthropic's API with its OAuth token, so no credentials or Keychain items are read. When the reading is over 5 minutes old the extension asks Claude Code to refresh it with `claude -p /usage`, which makes no model request.
+- The Get Usage Limits AI tool also returns the weekly breakdown
+
+### Changed
+
+- With the API source, usage limits fall back to Claude Code's saved usage while Anthropic rate limits requests or the request fails, when that reading is newer
+
 ## [Add Usage Limits widget] - 2026-12-11
 
 ### Added

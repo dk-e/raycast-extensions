@@ -19,6 +19,7 @@ Monitor your Claude Code usage with comprehensive real-time statistics:
 - **Cost Analysis**: Detailed cost tracking with monthly projections and spending insights
 - **Model Statistics**: Usage analytics by Claude model (Fable, Opus, Sonnet, Haiku) with tier grouping
 - **Usage Limits**: OAuth-backed 5-hour, 7-day, and per-model Claude usage limits when Claude Code is authenticated with Claude OAuth
+- **Widgets**: Usage Limits (5-hour, 7-day, and per-model gauges), Weekly Breakdown (how much of the 7-day limit went to Claude Code, chats, and Cowork), and Token Usage charts for Root Search
 - **Menu Bar Integration**: Quick access to usage stats directly from your system menu bar
 - **Pie Chart Icon**: Menu bar icon that fills clockwise with a pie chart showing 5-hour usage utilization
 - **AI Extension Support**: Comprehensive integration with Raycast AI Extensions for Claude models
@@ -48,6 +49,13 @@ The Usage Limits feature is only available when Claude Code is authenticated wit
 
 - Claude OAuth setup: Usage Limits is shown and can fetch limit data
 - API-key-only setup: Usage Limits is hidden because Anthropic's OAuth usage endpoint is not available
+
+#### Usage Limits Source
+
+The **Usage Limits Source** preference decides where usage limits and the weekly breakdown come from:
+
+- **Anthropic API** (default): calls Anthropic's usage endpoint with Claude Code's OAuth token, read from `~/.claude/.credentials.json` or the Keychain. While Anthropic rate limits these requests, or a request fails, the extension shows Claude Code's own saved reading if it is newer.
+- **Claude Code**: never reads your credentials. Claude Code saves its latest usage reading in `~/.claude.json`, and the extension shows that. When it is more than 5 minutes old, the extension asks Claude Code to refresh it by running `claude -p /usage`, which makes no model request and costs nothing. Refreshes are shared by all commands and widgets and run at most once every 5 minutes.
 
 ## Setup
 

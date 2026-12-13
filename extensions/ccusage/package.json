@@ -18,7 +18,8 @@
     "bendrucker",
     "zeev",
     "Astatine-213",
-    "erics118"
+    "erics118",
+    "dnn"
   ],
   "license": "MIT",
   "commands": [
@@ -320,6 +321,12 @@
       "interval": "5m"
     },
     {
+      "name": "weekly-breakdown",
+      "title": "Weekly Breakdown",
+      "description": "Show how much of Claude's 7-day limit went to Claude Code, chats, and Cowork",
+      "interval": "30m"
+    },
+    {
       "name": "token-usage",
       "title": "Token Usage",
       "description": "Graph Claude Code tokens and cost over a chosen time period",
@@ -333,10 +340,22 @@
           "description": "How many days the charts cover",
           "default": "7",
           "data": [
-            { "title": "7 Days", "value": "7" },
-            { "title": "14 Days", "value": "14" },
-            { "title": "30 Days", "value": "30" },
-            { "title": "90 Days", "value": "90" }
+            {
+              "title": "7 Days",
+              "value": "7"
+            },
+            {
+              "title": "14 Days",
+              "value": "14"
+            },
+            {
+              "title": "30 Days",
+              "value": "30"
+            },
+            {
+              "title": "90 Days",
+              "value": "90"
+            }
           ]
         }
       ]
@@ -412,6 +431,24 @@
       ]
     },
     {
+      "name": "usageLimitsSource",
+      "type": "dropdown",
+      "required": false,
+      "title": "Usage Limits Source",
+      "description": "Where usage limits come from. Claude Code reads the usage Claude Code saves in ~/.claude.json and asks it to refresh every 5 minutes, without reading your credentials. With the API, Claude Code's saved usage is still used while Anthropic rate limits requests.",
+      "default": "api",
+      "data": [
+        {
+          "title": "Anthropic API (Claude Code Sign-In)",
+          "value": "api"
+        },
+        {
+          "title": "Claude Code (No Credentials Read)",
+          "value": "claude-code"
+        }
+      ]
+    },
+    {
       "name": "showRemainingUsage",
       "type": "dropdown",
       "required": false,
@@ -470,7 +507,7 @@
     {
       "name": "get-usage-limits",
       "title": "Get Usage Limits",
-      "description": "Get Claude API usage limits showing 5-hour and 7-day utilization percentages and reset times. A window the plan does not have is null."
+      "description": "Get Claude API usage limits showing 5-hour and 7-day utilization percentages and reset times, and how much of the 7-day limit went to each product (Claude Code, chats, Cowork). A window the plan does not have is null."
     }
   ],
   "ai": {
